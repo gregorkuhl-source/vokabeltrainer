@@ -53,7 +53,9 @@ small{color:#666}
     </label>
     <label class="full">Objekt / Ziel (Adresse)<input id="ziel" list="zielListe" required placeholder="z. B. Musterstr. 1, 12345 Musterstadt"></label>
     <datalist id="zielListe"></datalist>
-    <label>Kilometer einfache Strecke<input type="number" id="km" min="0" step="0.1" required inputmode="decimal"></label>
+    <label>Kilometer einfache Strecke
+      <span class="row" style="flex-wrap:nowrap"><input type="number" id="km" min="0" step="0.1" required inputmode="decimal" style="flex:1;min-width:0"><button type="button" class="sec" id="calc" title="Strecke von der Startadresse berechnen">Berechnen</button></span>
+      <small id="calcMsg"></small></label>
     <label class="chk" style="align-self:end"><input type="checkbox" id="rueck" checked> Hin- und Rückfahrt (×2)</label>
     <label class="full">Anlass / Notiz (optional)<input id="notiz" placeholder="z. B. Mieterwechsel, Handwerkertermin, Besichtigung mit Makler"></label>
     <div class="row full">
@@ -77,6 +79,15 @@ small{color:#666}
     <tbody id="tb"></tbody>
   </table>
   <p id="leer" hidden><small>Keine Einträge.</small></p>
+</section>
+
+<section class="noprint">
+  <h2>Einstellungen Streckenberechnung</h2>
+  <div class="row">
+    <label style="flex:1;min-width:220px">Startadresse<input id="start" placeholder="Straße Nr, PLZ Ort" autocomplete="street-address"></label>
+    <label style="flex:1;min-width:220px">OpenRouteService API-Schlüssel<input id="orsKey" type="password" autocomplete="off"></label>
+  </div>
+  <p><small>Wird nur lokal im Browser gespeichert. Zur Berechnung werden Start und Ziel an openrouteservice.org gesendet. Der berechnete Wert ist ein Vorschlag, bitte prüfen.</small></p>
 </section>
 
 <section class="noprint">
@@ -164,6 +175,36 @@ $('file').onchange=async e=>{
     data=imp;save();render();
   }catch{alert('Ungültige Datei.');}
   e.target.value='';
+};
+
+// --- Streckenberechnung (OpenRouteService) ---
+$('start').value=localStorage.getItem('start')||'';
+$('orsKey').value=localStorage.getItem('orsKey')||'';
+$('start').onchange=()=>{localStorage.setItem('start',$('start').value.trim());localStorage.removeItem('startGeo');};
+$('orsKey').onchange=()=>localStorage.setItem('orsKey',$('orsKey').value.trim());
+async function geocode(text,key){
+  const r=await fetch('https://api.openrouteservice.org/geocode/search?size=1&boundary.country=DE&api_key='+encodeURIComponent(key)+'&text='+encodeURIComponent(text));
+  if(!r.ok)throw new Error('Adresssuche fehlgeschlagen ('+r.status+')');
+  const f=(await r.json()).features[0];
+  if(!f)throw new Error('Adresse nicht gefunden: '+text);
+  return {c:f.geometry.coordinates,l:f.properties.label};
+}
+$('calc').onclick=async()=>{
+  const msg=$('calcMsg'),key=localStorage.getItem('orsKey'),st=localStorage.getItem('start'),zi=$('ziel').value.trim();
+  if(!key||!st){msg.textContent='Bitte unten Startadresse und API-Schlüssel eintragen.';return;}
+  if(!zi){msg.textContent='Bitte zuerst das Ziel eintragen.';return;}
+  msg.textContent='Berechne …';$('calc').disabled=true;
+  try{
+    let a=JSON.parse(localStorage.getItem('startGeo')||'null');
+    if(!a){a=await geocode(st,key);localStorage.setItem('startGeo',JSON.stringify(a));}
+    const b=await geocode(zi,key);
+    const r=await fetch(`https://api.openrouteservice.org/v2/directions/driving-car?api_key=${encodeURIComponent(key)}&start=${a.c.join(',')}&end=${b.c.join(',')}`);
+    if(!r.ok)throw new Error('Routenberechnung fehlgeschlagen ('+r.status+')');
+    const m=(await r.json()).features[0].properties.summary.distance;
+    $('km').value=(m/1000).toFixed(1);
+    msg.textContent='Vorschlag laut Routing, Ziel erkannt als: '+b.l;
+  }catch(e){msg.textContent=e.message;}
+  $('calc').disabled=false;
 };
 reset();render();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
