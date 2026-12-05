@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fahrtenbuch Immobilien</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111}
+header{background:#1e3a5f;color:#fff;padding:14px 16px}
+header h1{margin:0;font-size:1.2rem}
+main{max-width:900px;margin:0 auto;padding:12px}
+section{background:#fff;border-radius:10px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+h2{margin:0 0 10px;font-size:1rem}
+form{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:flex;flex-direction:column;font-size:.8rem;color:#444;gap:3px}
+label.full{grid-column:1/-1}
+input,select,textarea,button{font:inherit;padding:9px;border:1px solid #bbb;border-radius:6px}
+button{cursor:pointer;background:#1e3a5f;color:#fff;border:0}
+button.sec{background:#e5e7eb;color:#111}
+button.del{background:#b91c1c}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.chk{flex-direction:row;align-items:center;gap:6px}
+.chk input{width:auto}
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+th,td{padding:6px 4px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap}
+.tag{padding:2px 7px;border-radius:99px;font-size:.72rem;white-space:nowrap}
+.B{background:#dbeafe;color:#1e40af}.A{background:#fef3c7;color:#92400e}
+.sum{display:flex;gap:16px;flex-wrap:wrap;font-size:.9rem}
+.sum b{font-size:1.1rem}
+small{color:#666}
+@media(max-width:560px){form{grid-template-columns:1fr}}
+@media print{header,form,.noprint,section.entry{display:none}body{background:#fff}}
+</style>
+</head>
+<body>
+<header><h1>🚗 Fahrtenbuch Immobilien</h1></header>
+<main>
+<section class="entry">
+  <h2 id="formTitle">Neue Fahrt</h2>
+  <form id="f">
+    <label>Datum<input type="date" id="datum" required></label>
+    <label>Art des Termins
+      <select id="art" required>
+        <option value="Bestandsobjekt">Bestandsobjekt</option>
+        <option value="Besichtigung Ankauf">Besichtigung (Ankauf)</option>
+      </select>
+    </label>
+    <label class="full">Objekt / Ziel (Adresse)<input id="ziel" list="zielListe" required placeholder="z. B. Musterstr. 1, 12345 Musterstadt"></label>
+    <datalist id="zielListe"></datalist>
+    <label>Kilometer einfache Strecke<input type="number" id="km" min="0" step="0.1" required inputmode="decimal"></label>
+    <label class="chk" style="align-self:end"><input type="checkbox" id="rueck" checked> Hin- und Rückfahrt (×2)</label>
+    <label class="full">Anlass / Notiz (optional)<input id="notiz" placeholder="z. B. Mieterwechsel, Handwerkertermin, Besichtigung mit Makler"></label>
+    <div class="row full">
+      <button type="submit" id="save">Speichern</button>
+      <button type="button" class="sec" id="cancel" hidden>Abbrechen</button>
+    </div>
+  </form>
+</section>
+
+<section>
+  <div class="row noprint" style="margin-bottom:10px">
+    <label>Jahr<select id="jahr"></select></label>
+    <label>Art<select id="filter"><option value="">Alle</option><option>Bestandsobjekt</option><option>Besichtigung Ankauf</option></select></label>
+    <label>Satz €/km<input type="number" id="satz" step="0.01" min="0" style="width:90px"></label>
+    <button class="sec" id="csv">CSV-Export</button>
+    <button class="sec" id="print">Drucken / PDF</button>
+  </div>
+  <div class="sum" id="sum"></div>
+  <table>
+    <thead><tr><th>Datum</th><th>Art</th><th>Objekt / Ziel</th><th class="n">km</th><th class="n">€</th><th class="noprint"></th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table>
+  <p id="leer" hidden><small>Keine Einträge.</small></p>
+</section>
+
+<section class="noprint">
+  <h2>Datensicherung</h2>
+  <p><small>Die Daten liegen nur in diesem Browser (lokal auf dem Gerät). Sichere sie regelmäßig.</small></p>
+  <div class="row">
+    <button class="sec" id="bk">Backup (JSON) herunterladen</button>
+    <button class="sec" id="imp">Backup importieren</button>
+    <input type="file" id="file" accept=".json" hidden>
+  </div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let data=JSON.parse(localStorage.getItem('fahrten')||'[]');
+let satz=parseFloat(localStorage.getItem('satz')||'0.30');
+let editId=null;
+const save=()=>localStorage.setItem('fahrten',JSON.stringify(data));
+const fmt=(n,d=2)=>n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d});
+const dt=s=>s.split('-').reverse().join('.');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today=()=>new Date().toISOString().slice(0,10);
+
+function render(){
+  const years=[...new Set(data.map(d=>d.datum.slice(0,4)).concat(today().slice(0,4)))].sort().reverse();
+  const cur=$('jahr').value||years[0];
+  $('jahr').innerHTML=years.map(y=>`<option ${y===cur?'selected':''}>${y}</option>`).join('');
+  $('satz').value=satz;
+  const fl=$('filter').value;
+  const rows=data.filter(d=>d.datum.startsWith($('jahr').value)&&(!fl||d.art===fl)).sort((a,b)=>b.datum.localeCompare(a.datum));
+  $('tb').innerHTML=rows.map(d=>`<tr><td>${dt(d.datum)}</td>
+   <td><span class="tag ${d.art==='Bestandsobjekt'?'B':'A'}">${d.art==='Bestandsobjekt'?'Bestand':'Besichtigung'}</span></td>
+   <td>${esc(d.ziel)}${d.notiz?`<br><small>${esc(d.notiz)}</small>`:''}</td>
+   <td class="n">${fmt(d.km,1)}</td><td class="n">${fmt(d.km*satz)}</td>
+   <td class="noprint n"><button class="sec" onclick="edit('${d.id}')">✎</button> <button class="del" onclick="del('${d.id}')">✕</button></td></tr>`).join('');
+  $('leer').hidden=rows.length>0;
+  const sum=a=>a.reduce((s,d)=>s+d.km,0);
+  const b=rows.filter(d=>d.art==='Bestandsobjekt'),a=rows.filter(d=>d.art!=='Bestandsobjekt');
+  $('sum').innerHTML=`<div>Gesamt<br><b>${fmt(sum(rows),1)} km</b> · ${fmt(sum(rows)*satz)} €</div>
+   <div>Bestandsobjekte<br><b>${fmt(sum(b),1)} km</b> (${b.length})</div>
+   <div>Besichtigungen<br><b>${fmt(sum(a),1)} km</b> (${a.length})</div>`;
+  $('zielListe').innerHTML=[...new Set(data.map(d=>d.ziel))].map(z=>`<option value="${esc(z)}">`).join('');
+}
+function reset(){editId=null;$('f').reset();$('datum').value=today();$('rueck').checked=true;$('formTitle').textContent='Neue Fahrt';$('cancel').hidden=true;}
+$('f').onsubmit=e=>{
+  e.preventDefault();
+  const one=parseFloat($('km').value);
+  const rec={id:editId||crypto.randomUUID(),datum:$('datum').value,art:$('art').value,ziel:$('ziel').value.trim(),
+    kmEinfach:one,rueck:$('rueck').checked,km:one*($('rueck').checked?2:1),notiz:$('notiz').value.trim()};
+  data=editId?data.map(d=>d.id===editId?rec:d):[...data,rec];
+  save();$('jahr').value=rec.datum.slice(0,4);reset();render();
+};
+window.edit=id=>{
+  const d=data.find(x=>x.id===id);editId=id;
+  $('datum').value=d.datum;$('art').value=d.art;$('ziel').value=d.ziel;$('km').value=d.kmEinfach??d.km;
+  $('rueck').checked=d.rueck??false;$('notiz').value=d.notiz||'';
+  $('formTitle').textContent='Fahrt bearbeiten';$('cancel').hidden=false;scrollTo(0,0);
+};
+window.del=id=>{if(confirm('Eintrag löschen?')){data=data.filter(d=>d.id!==id);save();render();}};
+$('cancel').onclick=reset;
+$('jahr').onchange=$('filter').onchange=render;
+$('satz').onchange=()=>{satz=parseFloat($('satz').value)||0;localStorage.setItem('satz',satz);render();};
+$('print').onclick=()=>print();
+
+function download(name,content,type){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click();
+}
+$('csv').onclick=()=>{
+  const rows=data.filter(d=>d.datum.startsWith($('jahr').value)&&(!$('filter').value||d.art===$('filter').value)).sort((a,b)=>a.datum.localeCompare(b.datum));
+  const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
+  const n=(v,d)=>v.toFixed(d).replace('.',',');
+  const lines=[['Datum','Art','Objekt/Ziel','Anlass','Kilometer (gesamt)','Satz EUR/km','Betrag EUR'].join(';')];
+  rows.forEach(d=>lines.push([dt(d.datum),q(d.art),q(d.ziel),q(d.notiz||''),n(d.km,1),n(satz,2),n(d.km*satz,2)].join(';')));
+  const tk=rows.reduce((s,d)=>s+d.km,0);
+  lines.push(['Summe','','','',n(tk,1),'',n(tk*satz,2)].join(';'));
+  download(`Fahrtenbuch_${$('jahr').value}.csv`,'﻿'+lines.join('\r\n'),'text/csv;charset=utf-8');
+};
+$('bk').onclick=()=>download(`Fahrtenbuch_Backup_${today()}.json`,JSON.stringify(data,null,1),'application/json');
+$('imp').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  try{
+    const imp=JSON.parse(await e.target.files[0].text());
+    if(!Array.isArray(imp))throw 0;
+    if(!confirm(`${imp.length} Einträge importieren? Vorhandene Daten werden ersetzt.`))return;
+    data=imp;save();render();
+  }catch{alert('Ungültige Datei.');}
+  e.target.value='';
+};
+reset();render();
+</script>
+</body>
+</html>
