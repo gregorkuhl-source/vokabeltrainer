@@ -112,6 +112,17 @@ small{color:#666}
 </section>
 
 <section class="noprint">
+  <h2>Google Drive Sicherung</h2>
+  <label>Google Client-ID<input id="gid" placeholder="123456-abc.apps.googleusercontent.com" autocomplete="off"></label>
+  <div class="row" style="margin-top:8px">
+    <button id="gBtn">Jetzt in Google Drive sichern</button>
+    <button class="sec" id="gRestore">Aus Google Drive wiederherstellen</button>
+  </div>
+  <p><small id="gMsg"></small></p>
+  <p><small>Legt in deinem Drive den Ordner „Fahrtenbuch Immobilien“ an (Daten als JSON, Belege als einzelne Dateien). Die App sieht nur Dateien, die sie selbst angelegt hat. Nach jeder Änderung wird automatisch gesichert, solange die Google-Anmeldung aktiv ist (ca. 1 Stunde). Danach tippe einmal auf „Jetzt sichern“.</small></p>
+</section>
+
+<section class="noprint">
   <h2>Datensicherung</h2>
   <p><small>Die Daten und Belege liegen nur in diesem Browser (lokal auf dem Gerät). Sichere sie regelmäßig. Das Backup enthält auch alle Belege und kann dadurch groß werden.</small></p>
   <div class="row">
@@ -127,7 +138,7 @@ let data=JSON.parse(localStorage.getItem('fahrten')||'[]');
 let satz=parseFloat(localStorage.getItem('satz')||'0.30');
 let editId=null;
 let objekte=JSON.parse(localStorage.getItem('objekte')||'[]');
-const saveObj=()=>localStorage.setItem('objekte',JSON.stringify(objekte));
+const saveObj=()=>{localStorage.setItem('objekte',JSON.stringify(objekte));gDirty();};
 let neu=[],bleibt=[],entfernt=[];   // Belege im Formular: neu hochgeladen / bereits gespeichert / zu löschen
 // IndexedDB für Beleg-Dateien
 const dbp=new Promise((res,rej)=>{const r=indexedDB.open('fahrtenbuch',1);
@@ -150,7 +161,7 @@ async function prep(file){            // Bilder verkleinern (max. 2000 px), PDFs
     return {blob,type:'image/jpeg',name:file.name.replace(/\.[^.]+$/,'')+'.jpg'};
   }catch{return {blob:file,type:file.type,name:file.name};}
 }
-const save=()=>localStorage.setItem('fahrten',JSON.stringify(data));
+const save=()=>{localStorage.setItem('fahrten',JSON.stringify(data));gDirty();};
 const fmt=(n,d=2)=>n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d});
 const dt=s=>s.split('-').reverse().join('.');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -308,6 +319,98 @@ $('calc').onclick=async()=>{
   }catch(e){msg.textContent=e.message;}
   $('calc').disabled=false;
 };
+
+// --- Google Drive Sicherung ---
+const GSCOPE='https://www.googleapis.com/auth/drive.file',GAPI='https://www.googleapis.com/drive/v3/files';
+let gTok=null,gExp=0,gTimer=null,gBusy=false;
+$('gid').value=localStorage.getItem('gid')||'';
+$('gid').onchange=()=>localStorage.setItem('gid',$('gid').value.trim());
+const gMsg=t=>$('gMsg').textContent=t;
+const gValid=()=>gTok&&Date.now()<gExp-60000;
+function gStatus(){
+  const l=localStorage.getItem('gLast'),d=localStorage.getItem('gDirty')==='1';
+  if(!localStorage.getItem('gid')){gMsg('');return;}
+  gMsg((l?'Zuletzt gesichert: '+new Date(l).toLocaleString('de-DE'):'Noch nicht gesichert')+(d?' – ⚠ Änderungen noch nicht gesichert':''));
+}
+function loadGsi(){return new Promise((res,rej)=>{
+  if(window.google&&google.accounts)return res();
+  const sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.onload=res;
+  sc.onerror=()=>rej(new Error('Google-Anmeldung nicht erreichbar (offline?)'));document.head.appendChild(sc);});}
+if(localStorage.getItem('gid'))loadGsi().catch(()=>{});
+async function token(){
+  if(gValid())return gTok;
+  const id=localStorage.getItem('gid');if(!id)throw new Error('Bitte zuerst die Google Client-ID eintragen.');
+  await loadGsi();
+  return new Promise((res,rej)=>{
+    const c=google.accounts.oauth2.initTokenClient({client_id:id,scope:GSCOPE,
+      callback:r=>{if(r.error)return rej(new Error('Anmeldung fehlgeschlagen: '+r.error));
+        gTok=r.access_token;gExp=Date.now()+(r.expires_in||3600)*1000;localStorage.setItem('gOn','1');res(gTok);},
+      error_callback:e=>rej(new Error('Anmeldung abgebrochen ('+(e.type||'unbekannt')+')'))});
+    c.requestAccessToken({prompt:''});
+  });
+}
+async function gapi(url,o={}){
+  const r=await fetch(url,{...o,headers:{...(o.headers||{}),Authorization:'Bearer '+gTok}});
+  if(r.status===401){gTok=null;throw new Error('Anmeldung abgelaufen, bitte erneut auf „Jetzt sichern“ tippen.');}
+  if(!r.ok)throw new Error('Google Drive Fehler '+r.status);
+  return r;
+}
+async function gFind(name,parent,folder){
+  const q=`name='${name}' and trashed=false`+(parent?` and '${parent}' in parents`:'')+(folder?" and mimeType='application/vnd.google-apps.folder'":'');
+  const j=await (await gapi(GAPI+'?fields=files(id)&q='+encodeURIComponent(q))).json();
+  return j.files&&j.files[0]&&j.files[0].id;
+}
+async function gUpload(meta,blob,id){
+  const body=new Blob([`--X\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--X\r\nContent-Type: ${blob.type||'application/octet-stream'}\r\n\r\n`,blob,'\r\n--X--'],{type:'multipart/related; boundary=X'});
+  const r=await gapi('https://www.googleapis.com/upload/drive/v3/files'+(id?'/'+id:'')+'?uploadType=multipart&fields=id',{method:id?'PATCH':'POST',body});
+  return (await r.json()).id;
+}
+const FOLDER='Fahrtenbuch Immobilien',DATAFILE='fahrtenbuch-daten.json';
+async function gSync(){
+  if(gBusy)return;gBusy=true;gMsg('Sichere …');
+  try{
+    let folder=await gFind(FOLDER,null,true);
+    if(!folder)folder=(await (await gapi(GAPI,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:FOLDER,mimeType:'application/vnd.google-apps.folder'})})).json()).id;
+    const map=JSON.parse(localStorage.getItem('gMap')||'{}');
+    for(const d of data)for(const b of d.belege||[]){
+      if(map[b.id])continue;const r=await getB(b.id);if(!r)continue;
+      map[b.id]=await gUpload({name:`${d.datum}_${b.name}`,parents:[folder]},r.blob);
+      localStorage.setItem('gMap',JSON.stringify(map));
+    }
+    const blob=new Blob([JSON.stringify({version:3,savedAt:new Date().toISOString(),fahrten:data,objekte,driveMap:map})],{type:'application/json'});
+    const fid=await gFind(DATAFILE,folder);
+    await gUpload(fid?{}:{name:DATAFILE,parents:[folder]},blob,fid);
+    localStorage.setItem('gDirty','0');localStorage.setItem('gLast',new Date().toISOString());gStatus();
+  }catch(e){localStorage.setItem('gDirty','1');gMsg('⚠ '+e.message);}
+  gBusy=false;
+}
+function gDirty(){
+  localStorage.setItem('gDirty','1');
+  if(!localStorage.getItem('gOn'))return;
+  gStatus();clearTimeout(gTimer);
+  if(gValid())gTimer=setTimeout(gSync,3000);
+}
+$('gBtn').onclick=async()=>{try{await token();await gSync();}catch(e){gMsg('⚠ '+e.message);}};
+$('gRestore').onclick=async()=>{
+  try{
+    await token();gMsg('Lade …');
+    const folder=await gFind(FOLDER,null,true),fid=folder&&await gFind(DATAFILE,folder);
+    if(!fid)throw new Error('Keine Sicherung in Google Drive gefunden.');
+    const j=await (await gapi(GAPI+'/'+fid+'?alt=media')).json();
+    if(!Array.isArray(j.fahrten))throw new Error('Sicherung ist ungültig.');
+    if(!confirm(`Sicherung vom ${new Date(j.savedAt).toLocaleString('de-DE')} (${j.fahrten.length} Fahrten) wiederherstellen? Lokale Daten werden ersetzt.`)){gStatus();return;}
+    const files=[];let miss=0;                       // erst alles laden, dann lokal ersetzen
+    for(const d of j.fahrten)for(const b of d.belege||[]){
+      const id=j.driveMap&&j.driveMap[b.id];if(!id){miss++;continue;}
+      try{files.push({id:b.id,name:b.name,type:b.type,blob:await (await gapi(GAPI+'/'+id+'?alt=media')).blob()});}catch{miss++;}
+    }
+    await clearB();for(const f of files)await putB(f);
+    data=j.fahrten;objekte=j.objekte||[];localStorage.setItem('gMap',JSON.stringify(j.driveMap||{}));
+    save();saveObj();toggleObj();render();
+    gMsg('Wiederhergestellt'+(miss?` – ${miss} Beleg(e) konnten nicht geladen werden`:'')+'.');
+  }catch(e){gMsg('⚠ '+e.message);}
+};
+gStatus();
 reset();render();
 navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
