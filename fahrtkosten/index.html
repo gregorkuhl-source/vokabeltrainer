@@ -350,9 +350,11 @@ async function token(){
   });
 }
 async function gapi(url,o={}){
-  const r=await fetch(url,{...o,headers:{...(o.headers||{}),Authorization:'Bearer '+gTok}});
+  let r;
+  try{r=await fetch(url,{...o,headers:{...(o.headers||{}),Authorization:'Bearer '+gTok}});}
+  catch(e){throw new Error(`Netzwerkfehler (${e.message}) bei ${o.method||'GET'} ${new URL(url).pathname}. Mögliche Ursachen: Blocker/VPN/Privatrelay, Drive API im Google-Projekt nicht aktiviert, oder Offline.`);}
   if(r.status===401){gTok=null;throw new Error('Anmeldung abgelaufen, bitte erneut auf „Jetzt sichern“ tippen.');}
-  if(!r.ok)throw new Error('Google Drive Fehler '+r.status);
+  if(!r.ok){let t='';try{t=(await r.json()).error.message}catch{}throw new Error('Google Drive Fehler '+r.status+(t?': '+t:''));}
   return r;
 }
 async function gFind(name,parent,folder){
@@ -360,10 +362,11 @@ async function gFind(name,parent,folder){
   const j=await (await gapi(GAPI+'?fields=files(id)&q='+encodeURIComponent(q))).json();
   return j.files&&j.files[0]&&j.files[0].id;
 }
-async function gUpload(meta,blob,id){
-  const body=new Blob([`--X\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--X\r\nContent-Type: ${blob.type||'application/octet-stream'}\r\n\r\n`,blob,'\r\n--X--'],{type:'multipart/related; boundary=X'});
-  const r=await gapi('https://www.googleapis.com/upload/drive/v3/files'+(id?'/'+id:'')+'?uploadType=multipart&fields=id',{method:id?'PATCH':'POST',body});
-  return (await r.json()).id;
+async function gUpload(meta,blob,id){          // 1) Datei anlegen (JSON), 2) Inhalt hochladen (media)
+  if(!id)id=(await (await gapi(GAPI,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meta)})).json()).id;
+  const buf=await blob.arrayBuffer();            // Inhalt in den Arbeitsspeicher holen (Safari-Problem mit IndexedDB-Blobs)
+  await gapi('https://www.googleapis.com/upload/drive/v3/files/'+id+'?uploadType=media',{method:'PATCH',headers:{'Content-Type':blob.type||'application/octet-stream'},body:buf});
+  return id;
 }
 const FOLDER='Fahrtenbuch Immobilien',DATAFILE='fahrtenbuch-daten.json';
 async function gSync(){
