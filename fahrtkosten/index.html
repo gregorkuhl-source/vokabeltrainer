@@ -33,6 +33,10 @@ td.n,th.n{text-align:right;white-space:nowrap}
 .B{background:#dbeafe;color:#1e40af}.A{background:#fef3c7;color:#92400e}
 .sum{display:flex;gap:16px;flex-wrap:wrap;font-size:.9rem}
 .sum b{font-size:1.1rem}
+.bel{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0}
+.bel a,.chip{background:#eef2ff;border-radius:6px;padding:3px 8px;font-size:.8rem;color:#1e3a8a;text-decoration:none}
+.chip button{background:none;color:#b91c1c;padding:0 0 0 6px;border:0}
+button.lnk{background:none;color:#1e3a5f;padding:2px 4px;border:0}
 small{color:#666}
 @media(max-width:560px){form{grid-template-columns:1fr}}
 @media print{header,form,.noprint,section.entry{display:none}body{background:#fff}}
@@ -51,6 +55,8 @@ small{color:#666}
         <option value="Besichtigung Ankauf">Besichtigung (Ankauf)</option>
       </select>
     </label>
+    <label class="full" id="objWrap" hidden>Gespeichertes Bestandsobjekt (füllt Ziel und km)
+      <select id="objSel"><option value="">– manuell eingeben –</option></select></label>
     <label class="full">Objekt / Ziel (Adresse)<input id="ziel" list="zielListe" required placeholder="z. B. Musterstr. 1, 12345 Musterstadt"></label>
     <datalist id="zielListe"></datalist>
     <label>Kilometer einfache Strecke
@@ -58,6 +64,9 @@ small{color:#666}
       <small id="calcMsg"></small></label>
     <label class="chk" style="align-self:end"><input type="checkbox" id="rueck" checked> Hin- und Rückfahrt (×2)</label>
     <label class="full">Anlass / Notiz (optional)<input id="notiz" placeholder="z. B. Mieterwechsel, Handwerkertermin, Besichtigung mit Makler"></label>
+    <label class="full">Belege zur Fahrt (Screenshot oder PDF, z. B. Mail/Terminbestätigung)
+      <input type="file" id="belegIn" accept="image/*,application/pdf" multiple></label>
+    <div class="full" id="belegForm"></div>
     <div class="row full">
       <button type="submit" id="save">Speichern</button>
       <button type="button" class="sec" id="cancel" hidden>Abbrechen</button>
@@ -82,6 +91,18 @@ small{color:#666}
 </section>
 
 <section class="noprint">
+  <h2>Bestandsobjekte (feste Kilometer)</h2>
+  <div class="row">
+    <label style="flex:1;min-width:150px">Bezeichnung<input id="oName" placeholder="z. B. MFH Kölner Str."></label>
+    <label style="flex:2;min-width:200px">Adresse<input id="oAdr" placeholder="Straße Nr, PLZ Ort"></label>
+    <label>km einfach<input type="number" id="oKm" min="0" step="0.1" style="width:90px" inputmode="decimal"></label>
+    <button class="sec" id="oSave">Speichern</button>
+  </div>
+  <table><tbody id="oTb"></tbody></table>
+  <p><small>Bei einer neuen Fahrt zu einem Bestandsobjekt wählst du das Objekt aus, Ziel und km werden übernommen. Bereits gespeicherte Fahrten ändern sich nicht, wenn du hier später etwas änderst.</small></p>
+</section>
+
+<section class="noprint">
   <h2>Einstellungen Streckenberechnung</h2>
   <div class="row">
     <label style="flex:1;min-width:220px">Startadresse<input id="start" placeholder="Straße Nr, PLZ Ort" autocomplete="street-address"></label>
@@ -92,7 +113,7 @@ small{color:#666}
 
 <section class="noprint">
   <h2>Datensicherung</h2>
-  <p><small>Die Daten liegen nur in diesem Browser (lokal auf dem Gerät). Sichere sie regelmäßig.</small></p>
+  <p><small>Die Daten und Belege liegen nur in diesem Browser (lokal auf dem Gerät). Sichere sie regelmäßig. Das Backup enthält auch alle Belege und kann dadurch groß werden.</small></p>
   <div class="row">
     <button class="sec" id="bk">Backup (JSON) herunterladen</button>
     <button class="sec" id="imp">Backup importieren</button>
@@ -105,6 +126,30 @@ const $=id=>document.getElementById(id);
 let data=JSON.parse(localStorage.getItem('fahrten')||'[]');
 let satz=parseFloat(localStorage.getItem('satz')||'0.30');
 let editId=null;
+let objekte=JSON.parse(localStorage.getItem('objekte')||'[]');
+const saveObj=()=>localStorage.setItem('objekte',JSON.stringify(objekte));
+let neu=[],bleibt=[],entfernt=[];   // Belege im Formular: neu hochgeladen / bereits gespeichert / zu löschen
+// IndexedDB für Beleg-Dateien
+const dbp=new Promise((res,rej)=>{const r=indexedDB.open('fahrtenbuch',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('belege',{keyPath:'id'});
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+const tx=async(m,f)=>{const db=await dbp;return new Promise((res,rej)=>{const t=db.transaction('belege',m);const o=f(t.objectStore('belege'));t.oncomplete=()=>res(o&&o.result);t.onerror=()=>rej(t.error);});};
+const putB=r=>tx('readwrite',s=>s.put(r));
+const getB=id=>tx('readonly',s=>s.get(id));
+const delB=id=>tx('readwrite',s=>s.delete(id));
+const allB=()=>tx('readonly',s=>s.getAll());
+const clearB=()=>tx('readwrite',s=>s.clear());
+const toDataUrl=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b);});
+async function prep(file){            // Bilder verkleinern (max. 2000 px), PDFs unverändert
+  if(!file.type.startsWith('image/'))return {blob:file,type:file.type,name:file.name};
+  try{
+    const bmp=await createImageBitmap(file);const k=Math.min(1,2000/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+    return {blob,type:'image/jpeg',name:file.name.replace(/\.[^.]+$/,'')+'.jpg'};
+  }catch{return {blob:file,type:file.type,name:file.name};}
+}
 const save=()=>localStorage.setItem('fahrten',JSON.stringify(data));
 const fmt=(n,d=2)=>n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d});
 const dt=s=>s.split('-').reverse().join('.');
@@ -122,7 +167,9 @@ function render(){
    <td><span class="tag ${d.art==='Bestandsobjekt'?'B':'A'}">${d.art==='Bestandsobjekt'?'Bestand':'Besichtigung'}</span></td>
    <td>${esc(d.ziel)}${d.notiz?`<br><small>${esc(d.notiz)}</small>`:''}</td>
    <td class="n">${fmt(d.km,1)}</td><td class="n">${fmt(d.km*satz)}</td>
-   <td class="noprint n"><button class="sec" onclick="edit('${d.id}')">✎</button> <button class="del" onclick="del('${d.id}')">✕</button></td></tr>`).join('');
+   <td class="noprint n">${(d.belege||[]).length?`<button class="lnk" onclick="showB('${d.id}')">📎${d.belege.length}</button> `:''}<button class="sec" onclick="edit('${d.id}')">✎</button> <button class="del" onclick="del('${d.id}')">✕</button></td></tr>
+   <tr id="bel-${d.id}" class="noprint" hidden><td colspan="6"><div class="bel"></div></td></tr>`).join('');
+  renderObj();
   $('leer').hidden=rows.length>0;
   const sum=a=>a.reduce((s,d)=>s+d.km,0);
   const b=rows.filter(d=>d.art==='Bestandsobjekt'),a=rows.filter(d=>d.art!=='Bestandsobjekt');
@@ -131,12 +178,15 @@ function render(){
    <div>Besichtigungen<br><b>${fmt(sum(a),1)} km</b> (${a.length})</div>`;
   $('zielListe').innerHTML=[...new Set(data.map(d=>d.ziel))].map(z=>`<option value="${esc(z)}">`).join('');
 }
-function reset(){editId=null;$('f').reset();$('datum').value=today();$('rueck').checked=true;$('formTitle').textContent='Neue Fahrt';$('cancel').hidden=true;}
-$('f').onsubmit=e=>{
+function reset(){neu=[];bleibt=[];entfernt=[];editId=null;$('objSel').value='';renderBForm();toggleObj();$('f').reset();$('datum').value=today();$('rueck').checked=true;$('formTitle').textContent='Neue Fahrt';$('cancel').hidden=true;}
+$('f').onsubmit=async e=>{
   e.preventDefault();
   const one=parseFloat($('km').value);
   const rec={id:editId||crypto.randomUUID(),datum:$('datum').value,art:$('art').value,ziel:$('ziel').value.trim(),
-    kmEinfach:one,rueck:$('rueck').checked,km:one*($('rueck').checked?2:1),notiz:$('notiz').value.trim()};
+    kmEinfach:one,rueck:$('rueck').checked,km:one*($('rueck').checked?2:1),notiz:$('notiz').value.trim(),objektId:$('objSel').value||null,
+    belege:[...bleibt,...neu.map(({id,name,type})=>({id,name,type}))]};
+  try{for(const n of neu)await putB({id:n.id,name:n.name,type:n.type,blob:n.blob});for(const id of entfernt)await delB(id);}
+  catch(err){alert('Belege konnten nicht gespeichert werden: '+err.message);return;}
   data=editId?data.map(d=>d.id===editId?rec:d):[...data,rec];
   save();$('jahr').value=rec.datum.slice(0,4);reset();render();
 };
@@ -144,9 +194,32 @@ window.edit=id=>{
   const d=data.find(x=>x.id===id);editId=id;
   $('datum').value=d.datum;$('art').value=d.art;$('ziel').value=d.ziel;$('km').value=d.kmEinfach??d.km;
   $('rueck').checked=d.rueck??false;$('notiz').value=d.notiz||'';
+  neu=[];entfernt=[];bleibt=[...(d.belege||[])];toggleObj();$('objSel').value=objekte.some(o=>o.id===d.objektId)?d.objektId:'';renderBForm();
   $('formTitle').textContent='Fahrt bearbeiten';$('cancel').hidden=false;scrollTo(0,0);
 };
-window.del=id=>{if(confirm('Eintrag löschen?')){data=data.filter(d=>d.id!==id);save();render();}};
+window.del=id=>{if(!confirm('Eintrag und zugehörige Belege löschen?'))return;
+  const d=data.find(x=>x.id===id);(d.belege||[]).forEach(b=>delB(b.id));
+  data=data.filter(x=>x.id!==id);save();render();};
+window.showB=async id=>{
+  const row=$('bel-'+id);if(!row.hidden){row.hidden=true;return;}
+  const box=row.querySelector('.bel');box.innerHTML='';
+  for(const b of data.find(x=>x.id===id).belege){
+    const r=await getB(b.id);const a=document.createElement('a');
+    if(r){a.href=URL.createObjectURL(r.blob);a.target='_blank';a.rel='noopener';a.textContent=(r.type==='application/pdf'?'📄 ':'🖼 ')+r.name;}
+    else a.textContent='⚠ fehlt: '+b.name;
+    box.appendChild(a);
+  }
+  row.hidden=false;
+};
+function renderBForm(){
+  const chip=(b,k,i)=>`<span class="chip">${esc(b.name)}<button type="button" onclick="rmB('${k}',${i})" title="Entfernen">✕</button></span>`;
+  $('belegForm').innerHTML='<div class="bel">'+bleibt.map((b,i)=>chip(b,'b',i)).join('')+neu.map((b,i)=>chip(b,'n',i)).join('')+'</div>';
+}
+window.rmB=(k,i)=>{if(k==='b')entfernt.push(...bleibt.splice(i,1).map(b=>b.id));else neu.splice(i,1);renderBForm();};
+$('belegIn').onchange=async e=>{
+  for(const f of e.target.files){const p=await prep(f);neu.push({id:crypto.randomUUID(),name:p.name,type:p.type,blob:p.blob});}
+  e.target.value='';renderBForm();
+};
 $('cancel').onclick=reset;
 $('jahr').onchange=$('filter').onchange=render;
 $('satz').onchange=()=>{satz=parseFloat($('satz').value)||0;localStorage.setItem('satz',satz);render();};
@@ -159,23 +232,52 @@ $('csv').onclick=()=>{
   const rows=data.filter(d=>d.datum.startsWith($('jahr').value)&&(!$('filter').value||d.art===$('filter').value)).sort((a,b)=>a.datum.localeCompare(b.datum));
   const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
   const n=(v,d)=>v.toFixed(d).replace('.',',');
-  const lines=[['Datum','Art','Objekt/Ziel','Anlass','Kilometer (gesamt)','Satz EUR/km','Betrag EUR'].join(';')];
-  rows.forEach(d=>lines.push([dt(d.datum),q(d.art),q(d.ziel),q(d.notiz||''),n(d.km,1),n(satz,2),n(d.km*satz,2)].join(';')));
+  const lines=[['Datum','Art','Objekt/Ziel','Anlass','Kilometer (gesamt)','Satz EUR/km','Betrag EUR','Belege'].join(';')];
+  rows.forEach(d=>lines.push([dt(d.datum),q(d.art),q(d.ziel),q(d.notiz||''),n(d.km,1),n(satz,2),n(d.km*satz,2),q((d.belege||[]).map(b=>b.name).join(' | '))].join(';')));
   const tk=rows.reduce((s,d)=>s+d.km,0);
-  lines.push(['Summe','','','',n(tk,1),'',n(tk*satz,2)].join(';'));
+  lines.push(['Summe','','','',n(tk,1),'',n(tk*satz,2),''].join(';'));
   download(`Fahrtenbuch_${$('jahr').value}.csv`,'﻿'+lines.join('\r\n'),'text/csv;charset=utf-8');
 };
-$('bk').onclick=()=>download(`Fahrtenbuch_Backup_${today()}.json`,JSON.stringify(data,null,1),'application/json');
+$('bk').onclick=async()=>{
+  const belege=[];for(const r of await allB())belege.push({id:r.id,name:r.name,type:r.type,data:await toDataUrl(r.blob)});
+  download(`Fahrtenbuch_Backup_${today()}.json`,JSON.stringify({version:2,fahrten:data,objekte,belege}),'application/json');
+};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
   try{
-    const imp=JSON.parse(await e.target.files[0].text());
-    if(!Array.isArray(imp))throw 0;
-    if(!confirm(`${imp.length} Einträge importieren? Vorhandene Daten werden ersetzt.`))return;
-    data=imp;save();render();
+    let imp=JSON.parse(await e.target.files[0].text());
+    if(Array.isArray(imp))imp={fahrten:imp,objekte:[],belege:[]};   // altes Format
+    if(!Array.isArray(imp.fahrten))throw 0;
+    if(!confirm(`${imp.fahrten.length} Fahrten, ${(imp.belege||[]).length} Belege importieren? Vorhandene Daten werden ersetzt.`))return;
+    await clearB();
+    for(const b of imp.belege||[])await putB({id:b.id,name:b.name,type:b.type,blob:await (await fetch(b.data)).blob()});
+    data=imp.fahrten;objekte=imp.objekte||[];save();saveObj();toggleObj();render();
   }catch{alert('Ungültige Datei.');}
   e.target.value='';
 };
+
+// --- Bestandsobjekte mit festen km ---
+let oEdit=null;
+function toggleObj(){
+  $('objSel').innerHTML='<option value="">– manuell eingeben –</option>'+objekte.map(o=>`<option value="${o.id}">${esc(o.name)} (${fmt(o.km,1)} km)</option>`).join('');
+  $('objWrap').hidden=!(objekte.length&&$('art').value==='Bestandsobjekt');
+}
+function renderObj(){
+  $('oTb').innerHTML=objekte.map(o=>`<tr><td>${esc(o.name)}<br><small>${esc(o.adresse||'')}</small></td><td class="n">${fmt(o.km,1)} km</td>
+   <td class="n"><button class="sec" onclick="oEd('${o.id}')">✎</button> <button class="del" onclick="oDel('${o.id}')">✕</button></td></tr>`).join('');
+}
+$('oSave').onclick=()=>{
+  const name=$('oName').value.trim(),km=parseFloat($('oKm').value);
+  if(!name||isNaN(km)){alert('Bitte Bezeichnung und km angeben.');return;}
+  const rec={id:oEdit||crypto.randomUUID(),name,adresse:$('oAdr').value.trim(),km};
+  objekte=oEdit?objekte.map(o=>o.id===oEdit?rec:o):[...objekte,rec];
+  oEdit=null;saveObj();$('oName').value=$('oAdr').value=$('oKm').value='';toggleObj();renderObj();
+};
+window.oEd=id=>{const o=objekte.find(x=>x.id===id);oEdit=id;$('oName').value=o.name;$('oAdr').value=o.adresse||'';$('oKm').value=o.km;};
+window.oDel=id=>{if(confirm('Objekt entfernen? Gespeicherte Fahrten bleiben unverändert.')){objekte=objekte.filter(o=>o.id!==id);saveObj();toggleObj();renderObj();}};
+$('art').onchange=toggleObj;
+$('objSel').onchange=()=>{const o=objekte.find(x=>x.id===$('objSel').value);if(!o)return;
+  $('ziel').value=o.adresse?`${o.name}, ${o.adresse}`:o.name;$('km').value=o.km;};
 
 // --- Streckenberechnung (OpenRouteService) ---
 $('start').value=localStorage.getItem('start')||'';
@@ -190,7 +292,7 @@ async function geocode(text,key){
   return {c:f.geometry.coordinates,l:f.properties.label};
 }
 $('calc').onclick=async()=>{
-  const msg=$('calcMsg'),key=localStorage.getItem('orsKey'),st=localStorage.getItem('start'),zi=$('ziel').value.trim();
+  const msg=$('calcMsg'),key=localStorage.getItem('orsKey'),st=localStorage.getItem('start'),zi=(objekte.find(o=>o.id===$('objSel').value)||{}).adresse||$('ziel').value.trim();
   if(!key||!st){msg.textContent='Bitte unten Startadresse und API-Schlüssel eintragen.';return;}
   if(!zi){msg.textContent='Bitte zuerst das Ziel eintragen.';return;}
   msg.textContent='Berechne …';$('calc').disabled=true;
@@ -207,6 +309,7 @@ $('calc').onclick=async()=>{
   $('calc').disabled=false;
 };
 reset();render();
+navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 </script>
 </body>
